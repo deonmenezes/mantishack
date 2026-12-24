@@ -11,8 +11,9 @@ const { createServer } = require("../lib/mcp_stdio.js");
  * FR-9.*, FR-11.3). Agents never hand-edit finding state: they go through this
  * server, which owns ids, the schema, lifecycle transitions, and an append-only
  * audit trail. "Evidence is the product": a finding cannot be `confirmed`
- * without a reachability/attack-sim note, and cannot be `rejected` without a
- * cited roadblock (PRD section 5, section 8 "reject discipline").
+ * without reachability/attack-sim evidence saved on it, and cannot be
+ * `rejected` without a cited roadblock (PRD section 5, section 8 "reject
+ * discipline").
  *
  * Storage is a single append-only JSONL event log under `.codex/findings/`.
  * Current state is a left-fold over that log, so history is never lost and the
@@ -63,6 +64,15 @@ function newId() {
 function scanForSecrets(value) {
   const hay = typeof value === "string" ? value : JSON.stringify(value ?? "");
   return SECRET_PATTERNS.some((re) => re.test(hay));
+}
+
+// The gates check that proof was recorded, not that it is right: judging the
+// proof is the validator's job.
+function hasContent(value) {
+  if (typeof value === "string") return value.trim() !== "";
+  if (value && typeof value === "object")
+    return Object.values(value).some(hasContent);
+  return value !== null && value !== undefined;
 }
 
 function appendEvent(event) {
@@ -182,6 +192,7 @@ function findingUpdate(args) {
     status,
     severity,
     evidence,
+    reachability_note,
     poc,
     patch,
     grade,
@@ -202,6 +213,10 @@ function findingUpdate(args) {
   if (!existing) throw new Error(`Unknown finding id: ${id}`);
 
   const changes = {};
+  const addedEvidence = Array.isArray(evidence) ? [...evidence] : [];
+  if (hasContent(reachability_note))
+    addedEvidence.push({ kind: "reachability", note: reachability_note });
+  const allEvidence = [...(existing.evidence || []), ...addedEvidence];
 
   if (status && status !== existing.status) {
     const allowed = STATUS_TRANSITIONS[existing.status] || [];
@@ -211,24 +226,17 @@ function findingUpdate(args) {
           `Allowed from ${existing.status}: ${allowed.length ? allowed.join(", ") : "(terminal, none)"}.`,
       );
     }
-    if (status === "rejected" && !rejected_reason) {
+    if (status === "rejected" && !hasContent(rejected_reason)) {
       throw new Error(
         "Rejecting a finding requires rejected_reason citing the SPECIFIC roadblock " +
           '(auth gate, sanitizer at sink, unreachable path, self-only harm, ...), not "seems safe" (PRD section 8).',
       );
     }
-    if (status === "confirmed") {
-      const hasReach =
-        args.reachability_note ||
-        existing.reasoning_trace_ref ||
-        (Array.isArray(existing.evidence) && existing.evidence.length > 0) ||
-        (Array.isArray(evidence) && evidence.length > 0);
-      if (!hasReach) {
-        throw new Error(
-          "Confirming a finding requires reachability/attack-simulation evidence: pass " +
-            "reachability_note or attach evidence first (PRD FR-6.1/6.3). No proof -> no confirm.",
-        );
-      }
+    if (status === "confirmed" && !allEvidence.some(hasContent)) {
+      throw new Error(
+        "Confirming a finding requires reachability/attack-simulation evidence: pass " +
+          "reachability_note or attach evidence first (PRD FR-6.1/6.3). No proof -> no confirm.",
+      );
     }
     changes.status = status;
     if (status === "rejected") changes.rejected_reason = rejected_reason;
@@ -240,9 +248,7 @@ function findingUpdate(args) {
     }
     changes.severity = severity;
   }
-  if (Array.isArray(evidence)) {
-    changes.evidence = [...(existing.evidence || []), ...evidence];
-  }
+  if (addedEvidence.length > 0) changes.evidence = allEvidence;
   if (poc) changes.poc = poc;
   if (patch) changes.patch = patch;
   if (grade) {
@@ -407,7 +413,7 @@ createServer({
           reachability_note: {
             type: "string",
             description:
-              "Required to move to `confirmed` if no evidence/trace is attached yet: how attacker input provably reaches the sink.",
+              "Required to move to `confirmed` if no evidence is attached yet: how attacker input provably reaches the sink. Saved on the finding as evidence.",
           },
           rejected_reason: {
             type: "string",
