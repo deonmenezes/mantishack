@@ -103,7 +103,11 @@ for (const [name, created, update] of [
   ["only a detection trace", { reasoning_trace_ref: "trace-123" }, {}],
   ["a blank note", {}, { reachability_note: "   " }],
   ["an empty evidence object", {}, { evidence: [{}] }],
-  ["evidence with only blank values", {}, { evidence: [{ ref: "", at: null }] }],
+  [
+    "evidence with only blank values",
+    {},
+    { evidence: [{ ref: "", at: null }] },
+  ],
   ["empty evidence attached at creation", { evidence: [{}] }, {}],
 ]) {
   test(`confirming with ${name} is refused and leaves a candidate`, async (t) => {
@@ -130,7 +134,11 @@ test("rejecting needs a reason that is not blank", async (t) => {
   assert.match(blank.error ?? "", /requires rejected_reason/);
 
   const reason = "query is parameterized at app.py:42";
-  await call("finding_update", { id, status: "rejected", rejected_reason: reason });
+  await call("finding_update", {
+    id,
+    status: "rejected",
+    rejected_reason: reason,
+  });
   const finding = await call("finding_get", { id });
   assert.equal(finding.status, "rejected");
   assert.equal(finding.rejected_reason, reason);
