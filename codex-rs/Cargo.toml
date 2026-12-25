@@ -457,7 +457,8 @@ which = "8"
 whoami = "1.6.1"
 wildmatch = "2.6.1"
 winapi-util = "0.1.11"
-zip = "2.4.2"
+# No bzip2: both of zip's bzip2 features need libbz2-rs-sys, whose licence deny.toml does not allow.
+zip = { version = "9.0.5", default-features = false, features = ["deflate", "deflate64", "lzma", "xz", "zstd"] }
 zstd = "0.13"
 
 wiremock = "0.6"
