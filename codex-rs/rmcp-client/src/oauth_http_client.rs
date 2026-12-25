@@ -10,6 +10,9 @@ use codex_exec_server::HttpRequestParams;
 use oauth2::HttpRequest;
 use oauth2::HttpResponse;
 use reqwest::header::HeaderMap;
+use rmcp::transport::AuthorizationManager;
+use rmcp::transport::auth::AuthError;
+use rmcp::transport::auth::AuthorizationMetadata;
 use rmcp::transport::auth::OAuthHttpClient;
 use rmcp::transport::auth::OAuthHttpClientError;
 use rmcp::transport::auth::OAuthHttpClientFuture;
@@ -43,9 +46,7 @@ impl OAuthHttpClientAdapter {
             OAuthHttpRedirectPolicy::Follow => HttpRedirectPolicy::Follow,
             OAuthHttpRedirectPolicy::Stop => HttpRedirectPolicy::Stop,
             _ => {
-                return Err(OAuthHttpClientError::new(
-                    "unsupported OAuth HTTP redirect policy",
-                ));
+                return Err("unsupported OAuth HTTP redirect policy".into());
             }
         };
         let (parts, body) = request.into_parts();
@@ -59,10 +60,7 @@ impl OAuthHttpClientAdapter {
             .map(|(name, value)| {
                 Ok(HttpHeader {
                     name: name.as_str().to_string(),
-                    value: value
-                        .to_str()
-                        .map_err(|error| OAuthHttpClientError::new(error.to_string()))?
-                        .to_string(),
+                    value: value.to_str()?.to_string(),
                 })
             })
             .collect::<Result<Vec<_>, OAuthHttpClientError>>()?;
@@ -84,18 +82,14 @@ impl OAuthHttpClientAdapter {
                 request_id: format!("oauth-request-{request_id}"),
                 stream_response: true,
             })
-            .await
-            .map_err(|error| OAuthHttpClientError::new(error.to_string()))?;
+            .await?;
         let mut body = Vec::new();
-        while let Some(chunk) = body_stream
-            .recv()
-            .await
-            .map_err(|error| OAuthHttpClientError::new(error.to_string()))?
-        {
+        while let Some(chunk) = body_stream.recv().await? {
             if chunk.len() > MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES - body.len() {
-                return Err(OAuthHttpClientError::new(format!(
+                return Err(format!(
                     "OAuth HTTP response body exceeds {MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES} bytes"
-                )));
+                )
+                .into());
             }
             body.extend_from_slice(&chunk);
         }
@@ -103,14 +97,32 @@ impl OAuthHttpClientAdapter {
         for header in response.headers {
             builder = builder.header(header.name, header.value);
         }
-        builder
-            .body(body)
-            .map_err(|error| OAuthHttpClientError::new(error.to_string()))
+        Ok(builder.body(body)?)
     }
 }
 
 impl OAuthHttpClient for OAuthHttpClientAdapter {
     fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
         Box::pin(self.execute_request(request.request, request.redirect_policy, request.timeout))
+    }
+}
+
+/// Returns the OAuth metadata a server publishes, or `NoAuthorizationSupport`.
+///
+/// RMCP otherwise guesses endpoints for a server that publishes none, which would report OAuth
+/// support where there is none and skip the stored bearer token fallback.
+pub(crate) async fn discover_published_metadata(
+    manager: &mut AuthorizationManager,
+) -> Result<AuthorizationMetadata, AuthError> {
+    // Servers whose metadata has no `issuer` already work here. RMCP rejects them by default.
+    manager.set_allow_missing_issuer(true);
+    match manager.resolve_metadata().await {
+        Ok(resolution) if resolution.source.is_discovered() => Ok(resolution.metadata),
+        Ok(_) => Err(AuthError::NoAuthorizationSupport),
+        Err(error @ AuthError::DiscoveryRequestFailed { .. }) => {
+            tracing::debug!("OAuth metadata discovery request failed: {error}");
+            Err(AuthError::NoAuthorizationSupport)
+        }
+        Err(error) => Err(error),
     }
 }

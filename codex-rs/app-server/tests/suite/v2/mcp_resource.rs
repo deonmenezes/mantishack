@@ -35,16 +35,16 @@ use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::ListResourcesResult;
-use rmcp::model::Meta;
+use rmcp::model::MetaObject;
 use rmcp::model::PaginatedRequestParams;
 use rmcp::model::ProtocolVersion;
-use rmcp::model::RawResource;
 use rmcp::model::ReadResourceRequestParams;
+use rmcp::model::ReadResourceResponse;
 use rmcp::model::ReadResourceResult;
 use rmcp::model::Resource;
 use rmcp::model::ResourceContents;
 use rmcp::model::ServerCapabilities;
-use rmcp::model::ServerInfo;
+use rmcp::model::ServerConfig;
 use rmcp::service::RequestContext;
 use rmcp::service::RoleServer;
 use rmcp::transport::StreamableHttpServerConfig;
@@ -771,8 +771,8 @@ struct ResourceAppsMcpServer {
 }
 
 impl ServerHandler for ResourceAppsMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_resources().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_resources().build())
             .with_protocol_version(ProtocolVersion::V_2025_06_18)
     }
 
@@ -784,18 +784,16 @@ impl ServerHandler for ResourceAppsMcpServer {
         self.calls.list_resources.fetch_add(1, Ordering::Relaxed);
         let cursor = request.and_then(|request| request.cursor);
         if cursor.is_none() {
-            return Ok(ListResourcesResult {
-                resources: vec![skill_resource(
-                    "skill://plugin_ignored/ignored",
-                    "plugin_ignored/ignored",
-                    "Not an MCP skill resource.",
-                    "text/plain",
-                    "ignored-plugin",
-                    "ignored",
-                )],
-                next_cursor: Some("skills-page".to_string()),
-                meta: None,
-            });
+            let mut page = ListResourcesResult::with_all_items(vec![skill_resource(
+                "skill://plugin_ignored/ignored",
+                "plugin_ignored/ignored",
+                "Not an MCP skill resource.",
+                "text/plain",
+                "ignored-plugin",
+                "ignored",
+            )]);
+            page.next_cursor = Some("skills-page".to_string());
+            return Ok(page);
         }
         if cursor.as_deref() == Some("failing-page") {
             return Err(rmcp::ErrorData::internal_error(
@@ -810,47 +808,47 @@ impl ServerHandler for ResourceAppsMcpServer {
             ));
         }
 
-        Ok(ListResourcesResult {
-            resources: vec![skill_resource(
-                SKILL_RESOURCE_URI,
-                "plugin_demo/deploy",
-                RAW_SKILL_DESCRIPTION,
-                "mcp/skill",
-                "demo-plugin",
-                "deploy",
-            )],
-            next_cursor: Some("failing-page".to_string()),
-            meta: None,
-        })
+        let mut page = ListResourcesResult::with_all_items(vec![skill_resource(
+            SKILL_RESOURCE_URI,
+            "plugin_demo/deploy",
+            RAW_SKILL_DESCRIPTION,
+            "mcp/skill",
+            "demo-plugin",
+            "deploy",
+        )]);
+        page.next_cursor = Some("failing-page".to_string());
+        Ok(page)
     }
 
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResult, rmcp::ErrorData> {
+    ) -> Result<ReadResourceResponse, rmcp::ErrorData> {
         let uri = request.uri;
         if uri == SKILL_MAIN_PROMPT_URI {
             self.calls.main_prompt_reads.fetch_add(1, Ordering::Relaxed);
-            return Ok(ReadResourceResult::new(vec![
-                ResourceContents::TextResourceContents {
+            return Ok(
+                ReadResourceResult::new(vec![ResourceContents::TextResourceContents {
                     uri: SKILL_MAIN_PROMPT_URI.to_string(),
                     mime_type: Some("text/markdown".to_string()),
                     text: SKILL_CONTENTS.to_string(),
                     meta: None,
-                },
-            ]));
+                }])
+                .into(),
+            );
         }
         if uri == SKILL_REFERENCE_URI {
             self.calls.reference_reads.fetch_add(1, Ordering::Relaxed);
-            return Ok(ReadResourceResult::new(vec![
-                ResourceContents::TextResourceContents {
+            return Ok(
+                ReadResourceResult::new(vec![ResourceContents::TextResourceContents {
                     uri: SKILL_REFERENCE_URI.to_string(),
                     mime_type: Some("text/markdown".to_string()),
                     text: SKILL_REFERENCE_CONTENTS.to_string(),
                     meta: None,
-                },
-            ]));
+                }])
+                .into(),
+            );
         }
         if uri != TEST_RESOURCE_URI {
             return Err(rmcp::ErrorData::resource_not_found(
@@ -872,7 +870,8 @@ impl ServerHandler for ResourceAppsMcpServer {
                 blob: TEST_RESOURCE_BLOB.to_string(),
                 meta: None,
             },
-        ]))
+        ])
+        .into())
     }
 }
 
@@ -884,17 +883,14 @@ fn skill_resource(
     plugin_name: &str,
     skill_name: &str,
 ) -> Resource {
-    Resource::new(
-        RawResource::new(uri, name)
-            .with_description(description)
-            .with_mime_type(mime_type)
-            .with_meta(skill_resource_meta(plugin_name, skill_name)),
-        /*annotations*/ None,
-    )
+    Resource::new(uri, name)
+        .with_description(description)
+        .with_mime_type(mime_type)
+        .with_meta(skill_resource_meta(plugin_name, skill_name))
 }
 
-fn skill_resource_meta(plugin_name: &str, skill_name: &str) -> Meta {
-    Meta(serde_json::Map::from_iter([
+fn skill_resource_meta(plugin_name: &str, skill_name: &str) -> MetaObject {
+    MetaObject(serde_json::Map::from_iter([
         ("plugin_name".to_string(), json!(plugin_name)),
         ("skill_name".to_string(), json!(skill_name)),
     ]))

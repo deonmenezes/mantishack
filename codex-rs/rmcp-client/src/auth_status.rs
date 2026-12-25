@@ -16,6 +16,7 @@ use tracing::debug;
 use crate::oauth::StoredOAuthTokenStatus;
 use crate::oauth::oauth_token_status;
 use crate::oauth_http_client::OAuthHttpClientAdapter;
+use crate::oauth_http_client::discover_published_metadata;
 use crate::utils::apply_default_headers;
 use crate::utils::build_default_headers;
 use codex_config::types::AuthKeyringBackendKind;
@@ -214,7 +215,7 @@ async fn discover_streamable_http_oauth_with_headers(
     let client = apply_default_headers(builder, default_headers).build()?;
     let mut authorization_manager = AuthorizationManager::new(url).await?;
     authorization_manager.with_client(client)?;
-    discover_streamable_http_oauth_with_manager(&authorization_manager).await
+    discover_streamable_http_oauth_with_manager(authorization_manager).await
 }
 
 async fn discover_streamable_http_oauth_with_headers_and_http_client(
@@ -227,13 +228,16 @@ async fn discover_streamable_http_oauth_with_headers_and_http_client(
         Arc::new(OAuthHttpClientAdapter::new(http_client, default_headers)),
     )
     .await?;
-    discover_streamable_http_oauth_with_manager(&authorization_manager).await
+    discover_streamable_http_oauth_with_manager(authorization_manager).await
 }
 
 async fn discover_streamable_http_oauth_with_manager(
-    authorization_manager: &AuthorizationManager,
+    mut authorization_manager: AuthorizationManager,
 ) -> Result<Option<StreamableHttpOAuthDiscovery>> {
-    match authorization_manager.discover_metadata().boxed().await {
+    match discover_published_metadata(&mut authorization_manager)
+        .boxed()
+        .await
+    {
         Ok(metadata) => Ok(Some(StreamableHttpOAuthDiscovery {
             scopes_supported: normalize_scopes(metadata.scopes_supported),
         })),

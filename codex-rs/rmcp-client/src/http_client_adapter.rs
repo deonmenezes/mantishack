@@ -33,11 +33,13 @@ use rmcp::model::ClientNotification;
 use rmcp::model::ConstString;
 use rmcp::model::JsonRpcMessage;
 use rmcp::model::ServerJsonRpcMessage;
+use rmcp::transport::auth::AuthError;
 use rmcp::transport::streamable_http_client::AuthRequiredError;
 use rmcp::transport::streamable_http_client::InsufficientScopeError;
 use rmcp::transport::streamable_http_client::StreamableHttpClient;
 use rmcp::transport::streamable_http_client::StreamableHttpError;
 use rmcp::transport::streamable_http_client::StreamableHttpPostResponse;
+use rmcp::transport::streamable_http_client::StreamableHttpResponseLimits;
 use sse_stream::Sse;
 use sse_stream::SseStream;
 
@@ -55,6 +57,7 @@ pub(crate) struct StreamableHttpClientAdapter {
     http_client: Arc<dyn HttpClient>,
     default_headers: HeaderMap,
     auth_provider: Option<SharedAuthProvider>,
+    requires_auth_token: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -77,7 +80,27 @@ impl StreamableHttpClientAdapter {
             http_client,
             default_headers,
             auth_provider,
+            requires_auth_token: false,
         }
+    }
+
+    /// Fails with `AuthorizationRequired` instead of sending a request without a token.
+    ///
+    /// RMCP's `AuthClient` drops the token when stored credentials are unusable and leaves the
+    /// decision to the server, which could then serve a signed-in user anonymously.
+    pub(crate) fn requiring_auth_token(mut self) -> Self {
+        self.requires_auth_token = true;
+        self
+    }
+
+    fn check_auth_token(
+        &self,
+        auth_token: Option<&String>,
+    ) -> std::result::Result<(), StreamableHttpError<StreamableHttpClientAdapterError>> {
+        if self.requires_auth_token && auth_token.is_none() {
+            return Err(AuthError::AuthorizationRequired.into());
+        }
+        Ok(())
     }
 }
 
@@ -92,6 +115,27 @@ impl StreamableHttpClient for StreamableHttpClientAdapter {
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, reqwest::header::HeaderValue>,
     ) -> std::result::Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        self.post_message_with_response_limits(
+            uri,
+            message,
+            session_id,
+            auth_token,
+            custom_headers,
+            StreamableHttpResponseLimits::default(),
+        )
+        .await
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_token: Option<String>,
+        custom_headers: HashMap<HeaderName, reqwest::header::HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> std::result::Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        self.check_auth_token(auth_token.as_ref())?;
         let (mcp_method, mcp_request_id) = client_jsonrpc_message_fields(&message);
         let has_session_id = session_id.is_some();
         let mut headers = self.default_headers.clone();
@@ -190,11 +234,20 @@ impl StreamableHttpClient for StreamableHttpClientAdapter {
         let content_type = response_header(&response.headers, CONTENT_TYPE);
         let session_id = response_header(&response.headers, HEADER_SESSION_ID);
         if !status_is_success(response.status) {
-            let body = collect_body(&mut body_stream).await?;
-            if !retryable_post_response_status(mcp_method.as_deref(), response.status)
-                && content_type
-                    .as_deref()
-                    .is_some_and(|content_type| content_type.starts_with(JSON_MIME_TYPE))
+            let may_be_json_rpc_error =
+                !retryable_post_response_status(mcp_method.as_deref(), response.status)
+                    && content_type
+                        .as_deref()
+                        .is_some_and(|content_type| content_type.starts_with(JSON_MIME_TYPE));
+            let max_size = if may_be_json_rpc_error {
+                limits.max_json_response_size
+            } else {
+                limits.max_error_response_size
+            };
+            // An oversized error body still reports its HTTP status, which decides retries.
+            let CollectedBody { body, complete } = collect_body(&mut body_stream, max_size).await?;
+            if may_be_json_rpc_error
+                && complete
                 && let Some(message) = parse_json_rpc_error(&body)
             {
                 return Ok(StreamableHttpPostResponse::Json(message, session_id));
@@ -214,13 +267,19 @@ impl StreamableHttpClient for StreamableHttpClientAdapter {
                 Ok(StreamableHttpPostResponse::Sse(event_stream, session_id))
             }
             Some(content_type) if content_type.starts_with(JSON_MIME_TYPE) => {
-                let body = collect_body(&mut body_stream).await?;
+                let max_size = limits.max_json_response_size;
+                let CollectedBody { body, complete } =
+                    collect_body(&mut body_stream, max_size).await?;
+                if !complete {
+                    return Err(StreamableHttpError::ResponseBodyTooLarge { max_size });
+                }
                 let message: ServerJsonRpcMessage =
                     serde_json::from_slice(&body).map_err(StreamableHttpError::Deserialize)?;
                 Ok(StreamableHttpPostResponse::Json(message, session_id))
             }
             _ => {
-                let body = collect_body(&mut body_stream).await?;
+                let CollectedBody { body, .. } =
+                    collect_body(&mut body_stream, limits.max_error_response_size).await?;
                 let content_type = content_type.unwrap_or_else(|| "missing-content-type".into());
                 Err(StreamableHttpError::UnexpectedContentType(Some(format!(
                     "{content_type}; body: {}",
@@ -237,6 +296,7 @@ impl StreamableHttpClient for StreamableHttpClientAdapter {
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, reqwest::header::HeaderValue>,
     ) -> std::result::Result<(), StreamableHttpError<Self::Error>> {
+        self.check_auth_token(auth_token.as_ref())?;
         let mut headers = self.default_headers.clone();
         headers.extend(custom_headers);
         self.add_auth_headers(&mut headers);
@@ -285,7 +345,7 @@ impl StreamableHttpClient for StreamableHttpClientAdapter {
     async fn get_stream(
         &self,
         uri: Arc<str>,
-        session_id: Arc<str>,
+        session_id: Option<Arc<str>>,
         last_event_id: Option<String>,
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, reqwest::header::HeaderValue>,
@@ -293,6 +353,7 @@ impl StreamableHttpClient for StreamableHttpClientAdapter {
         BoxStream<'static, std::result::Result<Sse, sse_stream::Error>>,
         StreamableHttpError<Self::Error>,
     > {
+        self.check_auth_token(auth_token.as_ref())?;
         let mut headers = self.default_headers.clone();
         headers.extend(custom_headers);
         self.add_auth_headers(&mut headers);
@@ -302,12 +363,14 @@ impl StreamableHttpClient for StreamableHttpClientAdapter {
             [EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE].join(", "),
             StreamableHttpClientAdapterError::Header,
         )?;
-        insert_header(
-            &mut headers,
-            HeaderName::from_static("mcp-session-id"),
-            session_id.to_string(),
-            StreamableHttpClientAdapterError::Header,
-        )?;
+        if let Some(session_id) = session_id.as_ref() {
+            insert_header(
+                &mut headers,
+                HeaderName::from_static("mcp-session-id"),
+                session_id.to_string(),
+                StreamableHttpClientAdapterError::Header,
+            )?;
+        }
         if let Some(last_event_id) = last_event_id {
             insert_header(
                 &mut headers,
@@ -344,7 +407,7 @@ impl StreamableHttpClient for StreamableHttpClientAdapter {
         if response.status == StatusCode::METHOD_NOT_ALLOWED.as_u16() {
             return Err(StreamableHttpError::ServerDoesNotSupportSse);
         }
-        if response.status == StatusCode::NOT_FOUND.as_u16() {
+        if response.status == StatusCode::NOT_FOUND.as_u16() && session_id.is_some() {
             return Err(StreamableHttpError::Client(
                 StreamableHttpClientAdapterError::SessionExpired404,
             ));
@@ -422,6 +485,7 @@ fn client_jsonrpc_message_fields(
                 ClientNotification::CustomNotification(notification) => {
                     notification.method.as_str()
                 }
+                _ => "<unknown>",
             };
             (Some(method.to_string()), None)
         }
@@ -537,9 +601,16 @@ fn parse_json_rpc_error(body: &[u8]) -> Option<ServerJsonRpcMessage> {
     }
 }
 
+struct CollectedBody {
+    body: Vec<u8>,
+    /// False when the response was longer than the limit and `body` is only its prefix.
+    complete: bool,
+}
+
 async fn collect_body(
     body_stream: &mut HttpResponseBodyStream,
-) -> std::result::Result<Vec<u8>, StreamableHttpError<StreamableHttpClientAdapterError>> {
+    max_size: usize,
+) -> std::result::Result<CollectedBody, StreamableHttpError<StreamableHttpClientAdapterError>> {
     let mut body = Vec::new();
     while let Some(chunk) = body_stream
         .recv()
@@ -547,15 +618,26 @@ async fn collect_body(
         .map_err(StreamableHttpClientAdapterError::from)
         .map_err(StreamableHttpError::Client)?
     {
+        let remaining = max_size - body.len();
+        if chunk.len() > remaining {
+            body.extend_from_slice(&chunk[..remaining]);
+            return Ok(CollectedBody {
+                body,
+                complete: false,
+            });
+        }
         body.extend_from_slice(&chunk);
     }
-    Ok(body)
+    Ok(CollectedBody {
+        body,
+        complete: true,
+    })
 }
 
 fn sse_stream_from_body(
     body_stream: HttpResponseBodyStream,
 ) -> BoxStream<'static, std::result::Result<Sse, sse_stream::Error>> {
-    SseStream::from_byte_stream(stream::unfold(body_stream, |mut body_stream| async move {
+    SseStream::from_bytes_stream(stream::unfold(body_stream, |mut body_stream| async move {
         match body_stream.recv().await {
             Ok(Some(bytes)) => Some((Ok(Bytes::from(bytes)), body_stream)),
             Ok(None) => None,
@@ -564,3 +646,7 @@ fn sse_stream_from_body(
     }))
     .boxed()
 }
+
+#[cfg(test)]
+#[path = "http_client_adapter_tests.rs"]
+mod tests;
