@@ -44,9 +44,7 @@ jobs:
   sdks:
     # Upstream builds the `codex` binary via Bazel + a BuildBuddy remote
     # cache on a custom self-hosted runner group. None of that exists on
-    # this fork, so this job builds it with plain `cargo build --release`
-    # on a standard runner instead -- slower (no remote cache), but it
-    # doesn't need any infrastructure beyond what GitHub already provides.
+    # this fork, so this job builds it with plain Cargo on a standard runner.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -76,24 +74,36 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@e081816240890017053eacbb1bdf337761dc5582 # 1.95.0
 
-      # A cold release build of this workspace takes well over an hour with
-      # no cache at all; without OpenAI's BuildBuddy remote cache, a plain
-      # actions/cache of ~/.cargo and target/release is the next best thing.
-      - name: Cache Cargo registry and build output
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      - name: Restore Cargo registry and build output
+        id: cargo_cache
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            codex-rs/target/release
-          key: sdk-cargo-release-${{ runner.os }}-${{ hashFiles('codex-rs/Cargo.lock') }}
+            codex-rs/target/dev-small
+          key: sdk-cargo-dev-small-${{ runner.os }}-${{ hashFiles('codex-rs/Cargo.lock') }}
           restore-keys: |
-            sdk-cargo-release-${{ runner.os }}-
+            sdk-cargo-dev-small-${{ runner.os }}-
 
+      # The SDK tests only need a working `codex exec`. A release build spends
+      # more than the whole 30 minute budget on optimization and thin LTO.
       - name: Build codex with Cargo
         shell: bash
         working-directory: codex-rs
-        run: cargo build --release -p codex-cli
+        run: cargo build --profile dev-small -p codex-cli
+
+      # Save before the tests so a test failure does not discard the build. Only
+      # `main` saves, because a cache from a pull request is not visible to others.
+      - name: Save Cargo registry and build output
+        if: github.ref == 'refs/heads/main' && steps.cargo_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            codex-rs/target/dev-small
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
 
       - name: Stage codex binary
         shell: bash
@@ -101,7 +111,7 @@ jobs:
           set -euo pipefail
           install_dir="${GITHUB_WORKSPACE}/.tmp/sdk-ci"
           mkdir -p "${install_dir}"
-          install -m 755 "${GITHUB_WORKSPACE}/codex-rs/target/release/codex" "${install_dir}/codex"
+          install -m 755 "${GITHUB_WORKSPACE}/codex-rs/target/dev-small/codex" "${install_dir}/codex"
           echo "CODEX_EXEC_PATH=${install_dir}/codex" >> "$GITHUB_ENV"
 
       - name: Warm up codex

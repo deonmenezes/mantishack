@@ -12,4 +12,28 @@ ignore = [
     "RUSTSEC-2026-0173", # proc-macro-error2 via i18n-embed-fl/age/codex-secrets; remove when local secrets storage migrates off age or age drops i18n-embed-fl
     "RUSTSEC-2026-0194", # quick-xml via plist/syntect and wayland-scanner; trusted inputs only; remove when rust-plist#191 and wayland-rs#938 are released
     "RUSTSEC-2026-0195", # quick-xml via plist/syntect and wayland-scanner; trusted inputs only; remove when rust-plist#191 and wayland-rs#938 are released
+    # Reviewed 2026-12-25.
+    "RUSTSEC-2024-0449", # unsafe-libyaml via serde_yaml; remove when core-skills and external-agent-migration move off serde_yaml
+    "RUSTSEC-2026-0504", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0505", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0511", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0512", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0530", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0531", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0532", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0549", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0550", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0551", # hickory-proto via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0370", # zvariant via zbus/keyring; remove when keyring moves to zbus 6 or later
+    "RUSTSEC-2026-0371", # zbus_names via zbus/keyring; remove when keyring moves to zbus 6 or later
+    "RUSTSEC-2026-0372", # zvariant_derive via zbus/keyring; remove when keyring moves to zbus 6 or later
+    "RUSTSEC-2026-0374", # basic-toml via i18n-config/i18n-embed-fl/age/codex-secrets; remove when codex-secrets migrates off age
+    "RUSTSEC-2026-0441", # pin-utils via hyper/loom; remove when they drop it
+    "RUSTSEC-2026-0543", # chrono, used directly across the workspace; remove when it migrates to jiff or time
+    "RUSTSEC-2026-0487", # hickory-proto via rama-dns/rama-tcp; text parsing only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0489", # hickory-proto via rama-dns/rama-tcp; text parsing only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0490", # hickory-proto via rama-dns/rama-tcp; text parsing only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0491", # hickory-proto via rama-dns/rama-tcp; reachable, a forged DNS reply can use up memory; the fix needs Rust 1.96 or later and a network-proxy port; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0514", # hickory-resolver via rama-dns/rama-tcp; DNSSEC only, not compiled in; remove when rama updates to hickory 0.26.2 or later
+    "RUSTSEC-2026-0620", # curve25519-dalek via crypto_box/codex-agent-identity; AVX-512 backend only, needs nightly Rust; remove when crypto_box allows curve25519-dalek 5.1.0 or later
 ]

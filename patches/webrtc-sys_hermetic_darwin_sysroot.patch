@@ -6,7 +6,7 @@ index 3b4a24a..6aa06ff 100644
 -use std::path::Path;
 +use std::fs;
 +use std::path::Path;
-@@ -118,1 +119,9 @@
+@@ -128,1 +129,9 @@
 -    println!("cargo:rustc-link-search=native={}", webrtc_lib.to_str().unwrap());
 +    let webrtc_link_lib = if env::var_os("WEBRTC_SYS_LINK_OUT_DIR").is_some() {
 +        let out_lib = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("lib");
@@ -17,10 +17,7 @@ index 3b4a24a..6aa06ff 100644
 +        webrtc_lib
 +    };
 +    println!("cargo:rustc-link-search=native={}", webrtc_link_lib.to_str().unwrap());
-@@ -255,1 +264,1 @@
--            println!("cargo:rustc-link-lib=framework=Appkit");
-+            println!("cargo:rustc-link-lib=framework=AppKit");
-@@ -320,1 +329,18 @@
+@@ -401,1 +410,18 @@
 -    builder.warnings(false).compile("webrtcsys-cxx");
 +    builder.warnings(false).compile("webrtcsys-cxx");
 +    let cxxbridge_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("cxxbridge");
@@ -40,12 +37,12 @@ index 3b4a24a..6aa06ff 100644
 +        fs::remove_file(crate_link).unwrap();
 +    }
 +
-@@ -375,1 +384,3 @@
+@@ -456,1 +482,3 @@
 -    println!("cargo:rustc-link-lib={}", clang_rt);
 +    if env::var_os("WEBRTC_SYS_LINK_OUT_DIR").is_none() {
 +        println!("cargo:rustc-link-lib={}", clang_rt);
 +    }
-@@ -378,6 +389,21 @@
+@@ -459,6 +487,21 @@
 -    let sysroot = Command::new("xcrun").args(["--sdk", sdk, "--show-sdk-path"]).output().unwrap();
 -
 -    let sysroot = String::from_utf8_lossy(&sysroot.stdout);

@@ -81,7 +81,14 @@ impl OutgoingMessageSender {
 
     pub(crate) async fn send_response<T: Serialize>(&self, id: RequestId, response: T) {
         let result = match serde_json::to_value(response) {
-            Ok(result) => result,
+            Ok(mut result) => {
+                // RMCP marks results with `resultType`, which protocol versions that start with
+                // `initialize`, the only ones this server speaks, do not define.
+                if let Some(result) = result.as_object_mut() {
+                    result.remove("resultType");
+                }
+                result
+            }
             Err(err) => {
                 self.send_error(
                     id,
@@ -243,6 +250,26 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
+
+    #[tokio::test]
+    async fn send_response_omits_result_type() {
+        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<OutgoingMessage>();
+        let outgoing_message_sender = OutgoingMessageSender::new(outgoing_tx);
+
+        outgoing_message_sender
+            .send_response(
+                RequestId::Number(1),
+                rmcp::model::CallToolResult::success(Vec::new()),
+            )
+            .await;
+
+        let Some(OutgoingMessage::Response(OutgoingResponse { result, .. })) =
+            outgoing_rx.recv().await
+        else {
+            panic!("expected a response");
+        };
+        assert_eq!(result, json!({ "content": [], "isError": false }));
+    }
 
     #[test]
     fn outgoing_request_serializes_as_jsonrpc_request() {

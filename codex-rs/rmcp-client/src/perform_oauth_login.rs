@@ -14,6 +14,7 @@ use codex_exec_server::ReqwestHttpClient;
 use reqwest::Url;
 use rmcp::transport::AuthorizationManager;
 use rmcp::transport::AuthorizationSession;
+use rmcp::transport::auth::AuthorizationRequest;
 use rmcp::transport::auth::OAuthClientConfig;
 use rmcp::transport::auth::OAuthHttpClient;
 use rmcp::transport::auth::OAuthState;
@@ -29,6 +30,7 @@ use crate::StoredOAuthTokens;
 use crate::WrappedOAuthTokenResponse;
 use crate::oauth::compute_expires_at_millis;
 use crate::oauth_http_client::OAuthHttpClientAdapter;
+use crate::oauth_http_client::discover_published_metadata;
 use crate::save_oauth_tokens;
 use crate::utils::build_default_headers;
 use codex_config::types::AuthKeyringBackendKind;
@@ -665,20 +667,22 @@ async fn start_authorization(
     redirect_uri: &str,
     oauth_client_id: Option<&str>,
 ) -> Result<OAuthState> {
-    let Some(oauth_client_id) = oauth_client_id.filter(|client_id| !client_id.trim().is_empty())
-    else {
-        let mut oauth_state =
-            OAuthState::new_with_oauth_http_client(server_url, http_client).await?;
-        oauth_state
-            .start_authorization(scopes, redirect_uri, Some("Mantis"))
-            .await?;
-        return Ok(oauth_state);
-    };
-
     let mut auth_manager =
         AuthorizationManager::new_with_oauth_http_client(server_url, http_client).await?;
-    let metadata = auth_manager.discover_metadata().await?;
+    let metadata = discover_published_metadata(&mut auth_manager).await?;
     auth_manager.set_metadata(metadata);
+
+    let Some(oauth_client_id) = oauth_client_id.filter(|client_id| !client_id.trim().is_empty())
+    else {
+        let request = AuthorizationRequest::new(redirect_uri)
+            .with_scopes(scopes.iter().copied())
+            .with_client_name("Mantis");
+        let session = AuthorizationSession::new(auth_manager, request)
+            .await
+            .map_err(|(_, error)| error)?;
+        return Ok(OAuthState::Session(session));
+    };
+
     auth_manager.configure_client(
         OAuthClientConfig::new(oauth_client_id, redirect_uri)
             .with_scopes(scopes.iter().map(|scope| (*scope).to_string()).collect()),
@@ -718,6 +722,7 @@ mod tests {
     use pretty_assertions::assert_eq;
     use reqwest::Url;
     use reqwest::header::HeaderMap;
+    use rmcp::transport::auth::AuthError;
     use serde_json::json;
     use tokio::net::TcpListener;
 
@@ -795,6 +800,42 @@ mod tests {
             .map(|(_, value)| value.into_owned());
 
         assert_eq!(client_id.as_deref(), Some("eci-prd-pub-codex-123"));
+    }
+
+    #[tokio::test]
+    async fn start_authorization_does_not_guess_endpoints_without_published_metadata() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind server without oauth metadata");
+        let addr = listener.local_addr().expect("read listener addr");
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new())
+                .await
+                .expect("serve without oauth metadata");
+        });
+
+        let result = start_authorization(
+            &format!("http://{addr}/mcp"),
+            Arc::new(OAuthHttpClientAdapter::new(
+                Arc::new(ReqwestHttpClient),
+                HeaderMap::new(),
+            )),
+            &[],
+            "http://127.0.0.1/callback",
+            Some("client-id"),
+        )
+        .await;
+
+        let Err(error) = result else {
+            panic!("authorization should fail without published metadata");
+        };
+        assert!(
+            matches!(
+                error.downcast_ref::<AuthError>(),
+                Some(AuthError::NoAuthorizationSupport)
+            ),
+            "unexpected error: {error:#}"
+        );
     }
 
     #[test]

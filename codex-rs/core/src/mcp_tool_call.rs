@@ -1853,7 +1853,8 @@ fn parse_mcp_tool_approval_elicitation_response(
             }
         }
         ElicitationAction::Decline => McpToolApprovalDecision::Decline { message: None },
-        ElicitationAction::Cancel => McpToolApprovalDecision::Cancel,
+        // Includes actions this version does not know, which must never count as approval.
+        _ => McpToolApprovalDecision::Cancel,
     }
 }
 

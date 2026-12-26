@@ -935,6 +935,42 @@ fn read_extracted_backup_archive_git_sha_rejects_path_traversal_ref() {
     assert!(err.contains("invalid path components"));
 }
 
+#[test]
+fn extract_zipball_rejects_entry_outside_destination() {
+    let tmp = tempdir().expect("tempdir");
+    let destination = tmp.path().join("out");
+    let bytes = single_entry_zip_bytes("root/../../escaped.txt", SimpleFileOptions::default());
+
+    extract_zipball_to_dir(&bytes, &destination).expect_err("escaping entry should be rejected");
+
+    assert!(!tmp.path().join("escaped.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn extract_zipball_drops_setuid_and_setgid_bits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir().expect("tempdir");
+    let options = SimpleFileOptions::default().external_attributes(0o106755 << 16);
+    let bytes = single_entry_zip_bytes("root/tool", options);
+
+    extract_zipball_to_dir(&bytes, tmp.path()).expect("extract zipball");
+
+    let mode = std::fs::metadata(tmp.path().join("tool"))
+        .expect("extracted file metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o755);
+}
+
+fn single_entry_zip_bytes(name: &str, options: SimpleFileOptions) -> Vec<u8> {
+    let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    writer.start_file(name, options).expect("start entry");
+    writer.write_all(b"contents").expect("write entry");
+    writer.finish().expect("finish zip writer").into_inner()
+}
+
 fn curated_repo_zipball_bytes(sha: &str) -> Vec<u8> {
     let cursor = std::io::Cursor::new(Vec::new());
     let mut writer = ZipWriter::new(cursor);
